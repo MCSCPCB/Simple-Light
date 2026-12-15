@@ -1,4 +1,4 @@
-// Simple Light 0.1.0
+// Simple Light 0.1.1
 /*!
 The MIT License
 
@@ -3274,7 +3274,7 @@ SOFTWARE.
     title: "Simple Light",
     author: "MCSCPCB",
     icon: "lightbulb",
-    version: "0.1.0",
+    version: "0.1.1",
     min_version: "5.0.0",
     variant: "both",
     description: "为基岩版实体和附着物添加光照",

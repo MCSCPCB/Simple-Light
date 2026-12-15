@@ -5,7 +5,7 @@ import {exportDialog} from './ui/dialog.js';
 
 let dispose;
 Plugin.register('simple_light',{
-  title:'Simple Light',author:'MCSCPCB',icon:'lightbulb',version:'0.1.0',min_version:'5.0.0',variant:'both',
+  title:'Simple Light',author:'MCSCPCB',icon:'lightbulb',version:'0.1.1',min_version:'5.0.0',variant:'both',
   description:'为基岩版实体和附着物添加光照',
   tags:['Minecraft: Bedrock Edition','Animation'],
   onload(){
