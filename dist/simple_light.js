@@ -2624,8 +2624,6 @@ SOFTWARE.
     const tick = "t.sl_tick=math.floor(q.life_time*20+0.001);v.sl_alpha=math.clamp(q.frame_alpha,0,1);";
     const moved = axes.map((a) => `math.abs(v.sl_${a}-v.sl_curr_${a})`).join("+");
     return [
-      `v.sl_active=v.sl_enabled&&!q.is_in_ui&&!(v.is_paperdoll??0)${isItem ? "&&!(c.is_first_person??0)&&q.is_attached&&c.item_slot=='main_hand'" : ""};`,
-      when("!v.sl_active", "v.sl_ready=0;v.sl_stamp=-1;v.sl_warm=0;"),
       when("v.sl_active", `v.sl_player=${player};v.sl_units=v.sl_player?16/0.9375:16;v.sl_top=v.sl_player?-1:0;v.sl_lift=v.sl_player?1.62:0;` + axes.map((a, i) => `v.sl_${a}=q.position(${i});v.sl_f${a}=math.floor(v.sl_${a});`).join("") + "v.sl_cos=math.cos(q.body_y_rotation);v.sl_sin=math.sin(q.body_y_rotation);"),
       when("v.sl_active", tick + `v.sl_reset=!v.sl_ready||t.sl_tick<v.sl_tick||t.sl_tick-v.sl_tick>1||q.delta_time>0.25||(${moved})>4;` + when("v.sl_reset", "v.sl_warm=0;v.sl_stamp=-1;") + axes.map((a) => `v.sl_reset?{v.sl_prev_${a}=v.sl_${a};}:{t.sl_tick!=v.sl_tick?{v.sl_prev_${a}=v.sl_curr_${a};};};v.sl_curr_${a}=v.sl_${a};v.sl_shift_${a}=(v.sl_curr_${a}-v.sl_prev_${a})*(1-v.sl_alpha);`).join("") + "v.sl_tick=t.sl_tick;v.sl_ready=1;v.sl_warm=math.min(0.1,v.sl_warm+math.clamp(q.delta_time,0,0.05));")
     ];
@@ -2815,8 +2813,8 @@ SOFTWARE.
     if (line) lineWalls(p, prefix, light, limit, add);
     return sides;
   }
-  function runtime(id, lights, isItem, { sides = true } = {}) {
-    const pre = owner(isItem), grids = [], markers = [], switches = [];
+  function runtime(id, lights, item, { sides = true } = {}) {
+    const pre = owner(!!item), grids = [], markers = [], switches = ["v.sl_enabled=1;"];
     let sample = "";
     lights.forEach((light, i) => {
       const prefix = `v.sl_l${i}_`, ok = prefix + "ok";
@@ -2850,19 +2848,30 @@ SOFTWARE.
       }
     });
     const capture = when("v.sl_active&&v.sl_warm>=0.1&&q.life_time!=v.sl_stamp", sample + "v.sl_stamp=q.life_time;");
-    const state = (to) => ({ transitions: [{ [to]: "1" }], on_exit: [capture] });
-    pre.unshift("v.sl_enabled=1;", ...switches);
-    const all = new Set((pre.join("") + capture).match(/v\.sl_\w+/g));
+    switches.push(`v.sl_active=v.sl_enabled&&!q.is_in_ui&&!(v.is_paperdoll??0)${item ? "&&!(c.is_first_person??0)" : ""};`);
+    const reset = when("!v.sl_active", "v.sl_ready=0;v.sl_stamp=-1;v.sl_warm=0;");
+    const all = new Set((switches.join("") + reset + pre.join("") + capture).match(/v\.sl_\w+/g));
     const initialize = [...all].map((name) => `${name}=${name === "v.sl_stamp" ? -1 : 0};`);
     const obj = {
-      markers,
       grids,
       pre,
       initialize,
-      header: switches.length + 3,
-      capture: { initial_state: "a", states: { a: state("b"), b: state("a") } }
+      switches,
+      reset,
+      capture: { initial_state: "default", states: { default: { transitions: [{ scripts: capture + "return 0;" }] }, scripts: {} } }
     };
-    return JSON.parse(JSON.stringify(obj).replace(/\b([vt])\.sl_/g, `$1.${id}_`));
+    const scoped = JSON.parse(JSON.stringify(obj).replace(/\b([vt])\.sl_/g, `$1.${id}_`));
+    const equipped = item ? `q.is_attached&&c.item_slot=='main_hand'&&q.is_item_name_any('slot.weapon.mainhand','${item}')` : void 0;
+    const setup = equipped ? [`${equipped}?{${scoped.switches.join("")}}:{v.${id}_active=0;};`] : scoped.switches;
+    return {
+      markers,
+      grids: scoped.grids,
+      equipped,
+      pre: [...setup, scoped.reset, ...scoped.pre],
+      header: setup.length + 1,
+      initialize: scoped.initialize,
+      capture: scoped.capture
+    };
   }
   function schedule(id, r, reference = false) {
     if (reference) return { initialize: r.initialize, pre: r.pre, compute: [] };
@@ -2929,7 +2938,7 @@ SOFTWARE.
       if (!matches) throw Error(`“${l.name}”绑定的骨骼“${parent}”未导出。`);
       return { ...l, parent };
     });
-    const r = runtime(id, lights, item, { sides }), file = `simple_light_${id.slice(3)}`, files = {};
+    const r = runtime(id, lights, item ? opt.target : null, { sides }), file = `simple_light_${id.slice(3)}`, files = {};
     const plan = schedule(id, r, reference);
     const write = (path, value) => {
       files[path] = strToU8(JSON.stringify(value, null, 2) + "\n");
@@ -2961,12 +2970,13 @@ SOFTWARE.
       }
       return maps.get(key);
     });
-    const models = [], controllers = {}, animations = {};
+    const models = [], controllers = {}, animations = {}, animationControllers = { [capture]: r.capture };
+    const active = item ? `(v.${id}_active??0)` : `v.${id}_active`;
     plan.compute.forEach((source2, i) => {
       const alias = `${id}_compute${i}`;
       d.animations[alias] = `animation.${alias}`;
       animations[d.animations[alias]] = { loop: true, animation_length: 1, anim_time_update: source2 };
-      d.scripts.animate.push({ [alias]: `v.${id}_active` });
+      d.scripts.animate.push({ [alias]: active });
     });
     for (const sample of r.grids) for (const g of sample.layers) {
       const alias = g.alias, rc = `controller.render.${alias}`, array = `array.${alias}`;
@@ -2984,8 +2994,9 @@ SOFTWARE.
         return "Geometry." + key;
       });
       d.animations[alias] = `animation.${alias}`;
-      d.scripts.animate.push({ [alias]: `v.${id}_active&&${g.visible}` });
-      d.render_controllers.push({ [rc]: `v.${id}_active&&${g.visible}` });
+      const visible = `${active}&&${g.visible}`;
+      d.scripts.animate.push({ [alias]: visible });
+      d.render_controllers.push({ [rc]: item ? `${r.equipped}?${visible}:0` : visible });
       const arrays = { textures: { [array]: shades[sample.light] } };
       if (g.slice) arrays.geometries = { [array + "_geo"]: geometries };
       controllers[rc] = {
@@ -3001,7 +3012,13 @@ SOFTWARE.
       animations[d.animations[alias]] = { loop: true, bones: g.tracks };
     }
     d.animations[id + "_capture"] = capture;
-    d.scripts.animate.push({ [id + "_capture"]: `v.${id}_active` });
+    d.scripts.animate.push({ [id + "_capture"]: active });
+    if (item) {
+      const main = `controller.animation.${id}.main`, alias = id + "_main";
+      d.animations[alias] = main;
+      animationControllers[main] = { initial_state: "default", states: { default: { animations: d.scripts.animate } } };
+      d.scripts.animate = [{ [alias]: r.equipped }];
+    }
     const descPath = `${item ? "attachables" : "entity"}/${file}.${opt.kind}.json`;
     const geoPath = `models/entity/${file}.geo.json`, rcPath = `render_controllers/${file}.render_controllers.json`;
     const occupied = new Set(geometry.bones.map((b) => b.name));
@@ -3014,7 +3031,7 @@ SOFTWARE.
     asset(geoPath, { format_version: "1.12.0", "minecraft:geometry": models });
     asset(rcPath, { format_version: "1.20.0", render_controllers: controllers });
     asset(`animations/${file}.animation.json`, { format_version: "1.10.0", animations });
-    asset(`animation_controllers/${file}.json`, { format_version: "1.10.0", animation_controllers: { [capture]: r.capture } });
+    asset(`animation_controllers/${file}.json`, { format_version: "1.10.0", animation_controllers: animationControllers });
     files["README.md"] = strToU8(export_readme_default);
     const stats = {
       lights: lights.length,

@@ -16,8 +16,6 @@ function owner(isItem){
   const tick='t.sl_tick=math.floor(q.life_time*20+0.001);v.sl_alpha=math.clamp(q.frame_alpha,0,1);';
   const moved=axes.map(a=>`math.abs(v.sl_${a}-v.sl_curr_${a})`).join('+');
   return [
-    `v.sl_active=v.sl_enabled&&!q.is_in_ui&&!(v.is_paperdoll??0)${isItem?"&&!(c.is_first_person??0)&&q.is_attached&&c.item_slot=='main_hand'":''};`,
-    when('!v.sl_active','v.sl_ready=0;v.sl_stamp=-1;v.sl_warm=0;'),
     when('v.sl_active',`v.sl_player=${player};v.sl_units=v.sl_player?16/0.9375:16;v.sl_top=v.sl_player?-1:0;v.sl_lift=v.sl_player?1.62:0;`+
       axes.map((a,i)=>`v.sl_${a}=q.position(${i});v.sl_f${a}=math.floor(v.sl_${a});`).join('')+
       'v.sl_cos=math.cos(q.body_y_rotation);v.sl_sin=math.sin(q.body_y_rotation);'),
@@ -241,8 +239,8 @@ function walls(p,alias,light,add,prefix,previous){
   return sides;
 }
 
-export function runtime(id,lights,isItem,{sides=true}={}){
-  const pre=owner(isItem),grids=[],markers=[],switches=[];
+export function runtime(id,lights,item,{sides=true}={}){
+  const pre=owner(!!item),grids=[],markers=[],switches=['v.sl_enabled=1;'];
   let sample='';
   lights.forEach((light,i)=>{
     const prefix=`v.sl_l${i}_`,ok=prefix+'ok';
@@ -283,14 +281,21 @@ export function runtime(id,lights,isItem,{sides=true}={}){
     }
   });
   const capture=when('v.sl_active&&v.sl_warm>=0.1&&q.life_time!=v.sl_stamp',sample+'v.sl_stamp=q.life_time;');
-  const state=to=>({transitions:[{[to]:'1'}],on_exit:[capture]});
-  pre.unshift('v.sl_enabled=1;',...switches);
-  const all=new Set((pre.join('')+capture).match(/v\.sl_\w+/g));
+  switches.push(`v.sl_active=v.sl_enabled&&!q.is_in_ui&&!(v.is_paperdoll??0)${item?'&&!(c.is_first_person??0)':''};`);
+  const reset=when('!v.sl_active','v.sl_ready=0;v.sl_stamp=-1;v.sl_warm=0;');
+  const all=new Set((switches.join('')+reset+pre.join('')+capture).match(/v\.sl_\w+/g));
   const initialize=[...all].map(name=>`${name}=${name==='v.sl_stamp'?-1:0};`);
-  const obj={markers,grids,pre,initialize,header:switches.length+3,
-    capture:{initial_state:'a',states:{a:state('b'),b:state('a')}}};
-  // Scope the variables, leaving quoted bone names, user paths and base resources untouched.
-  return JSON.parse(JSON.stringify(obj).replace(/\b([vt])\.sl_/g,`$1.${id}_`));
+  // Run the sample once per pose without ever leaving the default state.
+  const obj={grids,pre,initialize,switches,reset,
+    capture:{initial_state:'default',states:{default:{transitions:[{scripts:capture+'return 0;'}]},scripts:{}}}};
+  // Scope generated variables before adding user-supplied item and parent names.
+  const scoped=JSON.parse(JSON.stringify(obj).replace(/\b([vt])\.sl_/g,`$1.${id}_`));
+  // The previous attachable can still be evaluated during a slot change.
+  // Guard editable conditions too, and keep the warm-up reset outside the guard.
+  const equipped=item?`q.is_attached&&c.item_slot=='main_hand'&&q.is_item_name_any('slot.weapon.mainhand','${item}')`:undefined;
+  const setup=equipped?[`${equipped}?{${scoped.switches.join('')}}:{v.${id}_active=0;};`]:scoped.switches;
+  return {markers,grids:scoped.grids,equipped,pre:[...setup,scoped.reset,...scoped.pre],header:setup.length+1,
+    initialize:scoped.initialize,capture:scoped.capture};
 }
 
 // Keep user-editable switches in pre_animation. The rest runs in order, before

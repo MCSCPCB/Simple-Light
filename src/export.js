@@ -36,7 +36,7 @@ export function generate(input,geometry,groups,config,{reference=false,sides=tru
     if(!matches)throw Error(`“${l.name}”绑定的骨骼“${parent}”未导出。`);
     return {...l,parent};
   });
-  const r=runtime(id,lights,item,{sides}),file=`simple_light_${id.slice(3)}`,files={};
+  const r=runtime(id,lights,item?opt.target:null,{sides}),file=`simple_light_${id.slice(3)}`,files={};
   const plan=schedule(id,r,reference);
   const write=(path,value)=>{files[path]=strToU8(JSON.stringify(value,null,2)+'\n');};
   const patch=(path,value)=>write('merge/'+path,value);
@@ -59,12 +59,13 @@ export function generate(input,geometry,groups,config,{reference=false,sides=tru
     }
     return maps.get(key);
   });
-  const models=[],controllers={},animations={};
+  const models=[],controllers={},animations={},animationControllers={[capture]:r.capture};
+  const active=item?`(v.${id}_active??0)`:`v.${id}_active`;
   plan.compute.forEach((source,i)=>{
     const alias=`${id}_compute${i}`;
     d.animations[alias]=`animation.${alias}`;
     animations[d.animations[alias]]={loop:true,animation_length:1,anim_time_update:source};
-    d.scripts.animate.push({[alias]:`v.${id}_active`});
+    d.scripts.animate.push({[alias]:active});
   });
   for(const sample of r.grids)for(const g of sample.layers){
     const alias=g.alias,rc=`controller.render.${alias}`,array=`array.${alias}`;
@@ -76,8 +77,9 @@ export function generate(input,geometry,groups,config,{reference=false,sides=tru
       return 'Geometry.'+key;
     });
     d.animations[alias]=`animation.${alias}`;
-    d.scripts.animate.push({[alias]:`v.${id}_active&&${g.visible}`});
-    d.render_controllers.push({[rc]:`v.${id}_active&&${g.visible}`});
+    const visible=`${active}&&${g.visible}`;
+    d.scripts.animate.push({[alias]:visible});
+    d.render_controllers.push({[rc]:item?`${r.equipped}?${visible}:0`:visible});
     const arrays={textures:{[array]:shades[sample.light]}};
     if(g.slice)arrays.geometries={[array+'_geo']:geometries};
     controllers[rc]={geometry:g.slice?`${array}_geo[${g.slice}]`:geometries[0],materials:[{'*':`Material.${mat}`}],
@@ -87,7 +89,13 @@ export function generate(input,geometry,groups,config,{reference=false,sides=tru
     animations[d.animations[alias]]={loop:true,bones:g.tracks};
   }
   d.animations[id+'_capture']=capture;
-  d.scripts.animate.push({[id+'_capture']:`v.${id}_active`});
+  d.scripts.animate.push({[id+'_capture']:active});
+  if(item){
+    const main=`controller.animation.${id}.main`,alias=id+'_main';
+    d.animations[alias]=main;
+    animationControllers[main]={initial_state:'default',states:{default:{animations:d.scripts.animate}}};
+    d.scripts.animate=[{[alias]:r.equipped}];
+  }
   const descPath=`${item?'attachables':'entity'}/${file}.${opt.kind}.json`;
   const geoPath=`models/entity/${file}.geo.json`,rcPath=`render_controllers/${file}.render_controllers.json`;
   const occupied=new Set(geometry.bones.map(b=>b.name));
@@ -100,7 +108,7 @@ export function generate(input,geometry,groups,config,{reference=false,sides=tru
   asset(geoPath,{format_version:'1.12.0','minecraft:geometry':models});
   asset(rcPath,{format_version:'1.20.0',render_controllers:controllers});
   asset(`animations/${file}.animation.json`,{format_version:'1.10.0',animations});
-  asset(`animation_controllers/${file}.json`,{format_version:'1.10.0',animation_controllers:{[capture]:r.capture}});
+  asset(`animation_controllers/${file}.json`,{format_version:'1.10.0',animation_controllers:animationControllers});
   files['README.md']=strToU8(exportReadme);
   const stats={lights:lights.length,markers:r.markers.length,samples:r.grids.length,
     tiles:models.reduce((n,g)=>n+g.bones.filter(b=>b.poly_mesh).length,0),mergeBytes:files['merge/'+descPath].length,
